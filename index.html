@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Spider-Man Night Swing</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { 
+      overflow: hidden; 
+      background: #050510; 
+      font-family: 'Courier New', monospace; 
+      touch-action: none;
+    }
+    canvas { 
+      display: block; 
+      width: 100vw; 
+      height: 100vh; 
+      image-rendering: pixelated; 
+    }
+    #ui { 
+      position: absolute; 
+      top: 0; 
+      left: 0; 
+      width: 100%; 
+      height: 100%; 
+      pointer-events: none; 
+    }
+    #score { 
+      position: absolute; 
+      top: 20px; 
+      left: 20px; 
+      color: #fff; 
+      font-size: 28px; 
+      font-weight: bold; 
+      text-shadow: 0 0 10px #0ff; 
+    }
+    #combo { 
+      position: absolute; 
+      top: 55px; 
+      left: 20px; 
+      color: #ffcc00; 
+      font-size: 20px; 
+      font-weight: bold; 
+      opacity: 0; 
+      transition: opacity 0.3s; 
+    }
+    #best { 
+      position: absolute; 
+      top: 20px; 
+      right: 20px; 
+      color: #aaa; 
+      font-size: 16px; 
+    }
+    #hint { 
+      position: absolute; 
+      bottom: 30px; 
+      width: 100%; 
+      text-align: center; 
+      color: rgba(255,255,255,0.5); 
+      font-size: 14px; 
+      animation: pulse 2s infinite; 
+    }
+    @keyframes pulse { 
+      0%,100%{opacity:0.3} 
+      50%{opacity:0.8} 
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <div id="ui">
+    <div id="score">0</div>
+    <div id="combo">x1</div>
+    <div id="best">BEST: 0</div>
+    <div id="hint">CHẠM & KÉO để đu dây</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let W = canvas.width = window.innerWidth;
+    let H = canvas.height = window.innerHeight;
+
+    // ==================== GAME STATE ====================
+    let score = 0, bestScore = localStorage.getItem('spideyBest') || 0, combo = 0, comboTimer = 0;
+    let camera = { x: 0, y: 0 };
+    let shake = 0;
+    let gameTime = 0;
+
+    // ==================== PHYSICS CONSTANTS ====================
+    const GRAVITY = 0.4;
+    const DRAG = 0.998;
+    const MAX_SPEED = 25;
+
+    // ==================== SPIDER-MAN ====================
+    const spidey = {
+      x: W/2, y: H/3,
+      vx: 0, vy: 0,
+      angle: 0,
+      swinging: false,
+      anchor: null,
+      trail: [],
+      particles: []
+    };
+
+    // ==================== INPUT ====================
+    let touch = { active: false, x: 0, y: 0, startX: 0, startY: 0 };
+
+    // ==================== BUILDINGS ====================
+    const buildings = [];
+    const BUILDING_W = 120, BUILDING_GAP = 80;
+
+    function genBuildings() {
+      buildings.length = 0;
+      for (let i = -5; i < 20; i++) {
+        const h = 300 + Math.random() * 400;
+        buildings.push({
+          x: i * (BUILDING_W + BUILDING_GAP),
+          y: H - h,
+          w: BUILDING_W,
+          h: h,
+          windows: [],
+          color: `hsl(${220 + Math.random()*40}, ${15 + Math.random()*20}%, ${8 + Math.random()*12}%)`
+        });
+        const b = buildings[buildings.length-1];
+        const cols = 3, rows = Math.floor(h / 40);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (Math.random() > 0.3) {
+              b.windows.push({
+                x: b.x + 10 + c * 35,
+                y: b.y + 20 + r * 35,
+                w: 22, h: 22,
+                on: Math.random() > 0.4,
+                flicker: Math.random() * 100
+              });
+            }
+          }
+        }
+      }
+    }
+    genBuildings();
+
+    // ==================== STARS ====================
+    const stars = [];
+    for (let i = 0; i < 150; i++) {
+      stars.push({
+        x: Math.random() * W * 3 - W,
+        y: Math.random() * H * 0.6,
+        size: Math.random() * 2 + 0.5,
+        twinkle: Math.random() * 100
+      });
+    }
+
+    // ==================== MOON ====================
+    const moon = { x: W * 0.75, y: H * 0.15, r: 40 };
+
+    // ==================== PARTICLES SYSTEM ====================
+    function spawnParticles(x, y, color, count, speed) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = Math.random() * speed;
+        spidey.particles.push({
+          x, y,
+          vx: Math.cos(a) * s,
+          vy: Math.sin(a) * s,
+          life: 1,
+          decay: 0.02 + Math.random() * 0.03,
+          color,
+          size: 2 + Math.random() * 3
+        });
+      }
+    }
+
+    // ==================== PIXEL ART SPIDER-MAN (16x16) ====================
+    const spideySprite = [
+      "................",
+      ".....RRRR.......",
+      "....RRRRRR......",
+      "...RRRRRRRR.....",
+      "..RRWWRRWWRR....",
+      "..RRWWRRWWRR....",
+      "..RRRRRRRRRR....",
+      "...RRRRRRRR.....",
+      "....RRRRRR......",
+      "....BBRRBB......",
+      "...BBBBBBBB.....",
+      "..BBBBBBBBBB....",
+      "..BBBB..BBBB....",
+      "..BBBB..BBBB....",
+      "...BB....BB.....",
+      "...BB....BB....."
+    ];
+    const PIXEL_SIZE = 3;
+
+    function drawSpidey(x, y, angle) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.scale(1, -1);
+      
+      for (let row = 0; row < 16; row++) {
+        for (let col = 0; col < 16; col++) {
+          const ch = spideySprite[row][col];
+          if (ch === '.') continue;
+          let color;
+          if (ch === 'R') color = '#cc0000';
+          else if (ch === 'B') color = '#0033aa';
+          else if (ch === 'W') color = '#ffffff';
+          
+          ctx.fillStyle = color;
+          ctx.fillRect(
+            (col - 8) * PIXEL_SIZE,
+            (row - 8) * PIXEL_SIZE,
+            PIXEL_SIZE, PIXEL_SIZE
+          );
+        }
+      }
+      ctx.restore();
+    }
+
+    // ==================== WEB LINE ====================
+    function drawWeb() {
+      if (!spidey.swinging || !spidey.anchor) return;
+      
+      const ax = spidey.anchor.x - camera.x;
+      const ay = spidey.anchor.y - camera.y;
+      const sx = spidey.x - camera.x;
+      const sy = spidey.y - camera.y;
+      
+      ctx.shadowColor = 'rgba(200, 220, 255, 0.8)';
+      ctx.shadowBlur = 10;
+      ctx.strokeStyle = 'rgba(220, 230, 255, 0.6)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      
+      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+    }
+
+    // ==================== INPUT HANDLERS ====================
+    canvas.addEventListener('pointerdown', e => {
+      touch.active = true;
+      touch.startX = touch.x = e.clientX;
+      touch.startY = touch.y = e.clientY;
+      
+      const wx = e.clientX + camera.x;
+      const wy = e.clientY + camera.y;
+      const dist = Math.hypot(wx - spidey.x, wy - spidey.y);
+      
+      spidey.swinging = true;
+      spidey.anchor = { x: wx, y: wy, len: Math.max(dist, 100) };
+      
+      spawnParticles(spidey.x, spidey.y, '#fff', 8, 3);
+      shake = 3;
+      
+      document.getElementById('hint').style.opacity = '0';
+    });
+
+    canvas.addEventListener('pointermove', e => {
+      if (!touch.active) return;
+      touch.x = e.clientX;
+      touch.y = e.clientY;
+      
+      if (spidey.swinging && spidey.anchor) {
+        spidey.anchor.x = e.clientX + camera.x;
+        spidey.anchor.y = e.clientY + camera.y;
+      }
+    });
+
+    canvas.addEventListener('pointerup', () => {
+      if (!touch.active) return;
+      touch.active = false;
+      
+      if (spidey.swinging) {
+        spidey.swinging = false;
+        spidey.anchor = null;
+        
+        const boost = 1.3;
+        spidey.vx *= boost;
+        spidey.vy *= boost;
+        
+        spawnParticles(spidey.x, spidey.y, '#0ff', 12, 5);
+        shake = 5;
+        
+        combo++;
+        comboTimer = 120;
+        score += combo * 10;
+        if (score > bestScore) {
+          bestScore = score;
+          localStorage.setItem('spideyBest', bestScore);
+        }
+      }
+    });
+
+    // ==================== PHYSICS UPDATE ====================
+    function update() {
+      gameTime++;
+      
+      // Gravity
+      spidey.vy += GRAVITY;
+      
+      // Swing physics
+      if (spidey.swinging && spidey.anchor) {
+        const dx = spidey.x - spidey.anchor.x;
+        const dy = spidey.y - spidey.anchor.y;
+        const dist = Math.hypot(dx, dy);
+        
+        if (dist > 0) {
+          const stretch = dist - spidey.anchor.len;
+          const springK = 0.02;
+          const fx = -(dx / dist) * stretch * springK;
+          const fy = -(dy / dist) * stretch * springK;
+          
+          spidey.vx += fx;
+          spidey.vy += fy;
+          
+          const tangentX = -dy / dist;
+          const tangentY = dx / dist;
+          const vt = spidey.vx * tangentX + spidey.vy * tangentY;
+          spidey.vx = tangentX * vt * 0.999;
+          spidey.vy = tangentY * vt * 0.999;
+        }
+      }
+      
+      // Apply velocity
+      spidey.vx *= DRAG;
+      spidey.vy *= DRAG;
+      
+      const speed = Math.hypot(spidey.vx, spidey.vy);
+      if (speed > MAX_SPEED) {
+        spidey.vx = (spidey.vx / speed) * MAX_SPEED;
+        spidey.vy = (spidey.vy / speed) * MAX_SPEED;
+      }
+      
+      spidey.x += spidey.vx;
+      spidey.y += spidey.vy;
+      
+      spidey.angle = Math.atan2(spidey.vy, spidey.vx) + Math.PI/2;
+      
+      // Trail
+      spidey.trail.push({ x: spidey.x, y: spidey.y, life: 1 });
+      if (spidey.trail.length > 20) spidey.trail.shift();
+      for (let t of spidey.trail) t.life -= 0.05;
+      spidey.trail = spidey.trail.filter(t => t.life > 0);
+      
+      // Particles
+      for (let p of spidey.particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.1;
+        p.life -= p.decay;
+      }
+      spidey.particles = spidey.particles.filter(p => p.life > 0);
+      
+      // Camera follow
+      const targetCamX = spidey.x - W/2;
+      const targetCamY = spidey.y - H/2;
+      camera.x += (targetCamX - camera.x) * 0.05;
+      camera.y += (targetCamY - camera.y) * 0.05;
+      
+      shake *= 0.9;
+      if (shake < 0.5) shake = 0;
+      
+      if (comboTimer > 0) {
+        comboTimer--;
+        if (comboTimer <= 0) combo = 0;
+      }
+      
+      // Generate new buildings
+      const rightmost = buildings[buildings.length-1]?.x || 0;
+      if (rightmost < spidey.x + W * 2) {
+        const i = buildings.length;
+        const h = 300 + Math.random() * 400;
+        buildings.push({
+          x: rightmost + BUILDING_W + BUILDING_GAP,
+          y: H - h,
+          w: BUILDING_W,
+          h: h,
+          windows: [],
+          color: `hsl(${220 + Math.random()*40}, ${15 + Math.random()*20}%, ${8 + Math.random()*12}%)`
+        });
+        const b = buildings[buildings.length-1];
+        const cols = 3, rows = Math.floor(h / 40);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (Math.random() > 0.3) {
+              b.windows.push({
+                x: b.x + 10 + c * 35,
+                y: b.y + 20 + r * 35,
+                w: 22, h: 22,
+                on: Math.random() > 0.4,
+                flicker: Math.random() * 100
+              });
+            }
+          }
+        }
+      }
+      
+      while (buildings.length > 0 && buildings[0].x + buildings[0].w < spidey.x - W * 2) {
+        buildings.shift();
+      }
+      
+      // Reset if fall too far
+      if (spidey.y > H + 500) {
+        spidey.x = camera.x + W/2;
+        spidey.y = camera.y + H/3;
+        spidey.vx = 0;
+        spidey.vy = 0;
+        spidey.swinging = false;
+        spidey.anchor = null;
+        score = 0;
+        combo = 0;
+        document.getElementById('hint').style.opacity = '1';
+      }
+      
+      // Update UI
+      document.getElementById('score').textContent = Math.floor(score);
+      document.getElementById('best').textContent = 'BEST: ' + Math.floor(bestScore);
+      const comboEl = document.getElementById('combo');
+      if (combo > 1) {
+        comboEl.textContent = 'x' + combo;
+        comboEl.style.opacity = '1';
+        comboEl.style.transform = `scale(${1 + combo * 0.1})`;
+      } else {
+        comboEl.style.opacity = '0';
+      }
+    }
+
+    // ==================== DRAW EVERYTHING ====================
+    function draw() {
+      const sx = (Math.random() - 0.5) * shake;
+      const sy = (Math.random() - 0.5) * shake;
+      
+      ctx.save();
+      ctx.translate(sx, sy);
+      
+      // Sky gradient
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#02020a');
+      grad.addColorStop(0.5, '#0a0a20');
+      grad.addColorStop(1, '#151530');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+      
+      // Stars
+      for (let s of stars) {
+        const twinkle = Math.sin((gameTime + s.twinkle) * 0.05) * 0.5 + 0.5;
+        ctx.fillStyle = `rgba(255,255,255,${0.3 + twinkle * 0.7})`;
+        ctx.fillRect(s.x - camera.x * 0.1, s.y - camera.y * 0.1, s.size, s.size);
+      }
+      
+      // Moon
+      const mx = moon.x - camera.x * 0.05;
+      const my = moon.y - camera.y * 0.05;
+      ctx.shadowColor = 'rgba(255,255,200,0.3)';
+      ctx.shadowBlur = 30;
+      ctx.fillStyle = '#ffffdd';
+      ctx.beginPath();
+      ctx.arc(mx, my, moon.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      
+      ctx.fillStyle = 'rgba(200,200,180,0.2)';
+      ctx.beginPath();
+      ctx.arc(mx - 10, my - 5, 8, 0, Math.PI * 2);
+      ctx.arc(mx + 12, my + 8, 6, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Buildings
+      for (let b of buildings) {
+        const bx = b.x - camera.x;
+        const by = b.y - camera.y;
+        if (bx + b.w < -50 || bx > W + 50) continue;
+        
+        ctx.fillStyle = b.color;
+        ctx.fillRect(bx, by, b.w, b.h);
+        
+        ctx.strokeStyle = 'rgba(100,120,180,0.15)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, b.w, b.h);
+        
+        for (let w of b.windows) {
+          const wx = w.x - camera.x;
+          const wy = w.y - camera.y;
+          if (!w.on) {
+            ctx.fillStyle = 'rgba(20,20,40,0.8)';
+            ctx.fillRect(wx, wy, w.w, w.h);
+            continue;
+          }
+          
+          const flicker = Math.sin((gameTime + w.flicker) * 0.1) * 0.1;
+          const brightness = 0.7 + flicker;
+          const hue = 30 + Math.sin(w.flicker) * 20;
+          ctx.fillStyle = `hsla(${hue}, 80%, ${60 * brightness}%, ${brightness})`;
+          ctx.fillRect(wx, wy, w.w, w.h);
+          
+          ctx.shadowColor = `hsla(${hue}, 80%, 60%, 0.5)`;
+          ctx.shadowBlur = 5;
+          ctx.fillRect(wx, wy, w.w, w.h);
+          ctx.shadowBlur = 0;
+        }
+        
+        ctx.strokeStyle = 'rgba(150,150,150,0.3)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx + b.w/2, by);
+        ctx.lineTo(bx + b.w/2, by - 20 - Math.random()*10);
+        ctx.stroke();
+        
+        if (gameTime % 60 < 30) {
+          ctx.fillStyle = 'rgba(255,50,50,0.8)';
+          ctx.shadowColor = 'rgba(255,0,0,0.8)';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.arc(bx + b.w/2, by - 20, 2, 0, Math.PI*2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+      
+      // Trail
+      for (let i = 0; i < spidey.trail.length; i++) {
+        const t = spidey.trail[i];
+        const alpha = t.life * 0.3;
+        ctx.fillStyle = `rgba(200,50,50,${alpha})`;
+        ctx.fillRect(t.x - camera.x - 2, t.y - camera.y - 2, 4, 4);
+      }
+      
+      // Web
+      drawWeb();
+      
+      // Particles
+      for (let p of spidey.particles) {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.life;
+        ctx.fillRect(p.x - camera.x - p.size/2, p.y - camera.y - p.size/2, p.size, p.size);
+      }
+      ctx.globalAlpha = 1;
+      
+      // Spider-Man
+      drawSpidey(spidey.x - camera.x, spidey.y - camera.y, spidey.angle);
+      
+      // CRT Scanlines
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      for (let y = 0; y < H; y += 3) {
+        ctx.fillRect(0, y, W, 1);
+      }
+      
+      // CRT Vignette
+      const vignette = ctx.createRadialGradient(W/2, H/2, H*0.3, W/2, H/2, H*0.8);
+      vignette.addColorStop(0, 'rgba(0,0,0,0)');
+      vignette.addColorStop(1, 'rgba(0,0,0,0.4)');
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, W, H);
+      
+      ctx.fillStyle = 'rgba(10,10,30,0.05)';
+      ctx.fillRect(0, 0, W, H);
+      
+      ctx.restore();
+    }
+
+    // ==================== GAME LOOP ====================
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // ==================== RESIZE ====================
+    window.addEventListener('resize', () => {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    });
+
+    // Start
+    loop();
+  </script>
+</body>
+</html>
